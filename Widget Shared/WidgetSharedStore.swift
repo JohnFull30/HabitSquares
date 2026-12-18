@@ -18,6 +18,22 @@ enum WidgetSharedStore {
     /// Must match your widget kind string (usually the Widget struct name)
     private static let widgetKind = "HabitSquaresWidget"
 
+    struct PublishedCache: Codable {
+        let index: WidgetHabitsIndexPayload
+        let today: [WidgetHabitTodayPayload]
+        let snapshot: WidgetSnapshot
+    }
+
+    static func publish(index: WidgetHabitsIndexPayload, today: [WidgetHabitTodayPayload],
+                        snapshot: WidgetSnapshot, directory: URL? = nil) {
+        write(PublishedCache(index: index, today: today, snapshot: snapshot),
+              filename: "widget_cache_v1.json", directory: directory)
+    }
+
+    private static func published(directory: URL?) -> PublishedCache? {
+        read(PublishedCache.self, filename: "widget_cache_v1.json", directory: directory)
+    }
+
     // MARK: - URLs
 
     private static func url(for filename: String, directory: URL?) -> URL? {
@@ -46,7 +62,8 @@ enum WidgetSharedStore {
     }
 
     static func readHabitsIndex(directory: URL? = nil) -> WidgetHabitsIndexPayload? {
-        read(WidgetHabitsIndexPayload.self, filename: habitsIndexFile, directory: directory)
+        if let cache = published(directory: directory) { return cache.index }
+        return read(WidgetHabitsIndexPayload.self, filename: habitsIndexFile, directory: directory)
     }
 
     // MARK: - Per-habit today payload
@@ -64,6 +81,10 @@ enum WidgetSharedStore {
     }
 
     static func readToday(habitID: String, directory: URL? = nil) -> WidgetHabitTodayPayload? {
+        if let cache = published(directory: directory) {
+            guard cache.index.habits.contains(where: { $0.id == habitID }) else { return nil }
+            return cache.today.first { $0.habitID == habitID }
+        }
         // The index is authoritative. Orphaned files are retained but never displayed.
         guard let index = readHabitsIndex(directory: directory),
               index.habits.contains(where: { $0.id == habitID }),
@@ -87,6 +108,7 @@ enum WidgetSharedStore {
     }
 
     static func readSnapshot(directory: URL? = nil) -> WidgetSnapshot? {
+        if let cache = published(directory: directory) { return cache.snapshot }
         guard let index = readHabitsIndex(directory: directory),
               let snapshot = read(WidgetSnapshot.self, filename: snapshotFile, directory: directory),
               snapshot.totalHabits == index.habits.count else { return nil }

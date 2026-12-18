@@ -4,6 +4,7 @@ struct CalendarHeatmapGridView: View {
     let columns: [HeatmapWeekColumn]
     let fillForDate: (Date) -> Color
     let compactLayout: Bool
+    var statusForDate: (Date) -> String = { _ in "" }
 
     private var cellSize: CGFloat { compactLayout ? 12 : 14 }
     private var cellSpacing: CGFloat { compactLayout ? 2 : 3 }
@@ -94,6 +95,8 @@ struct CalendarHeatmapGridView: View {
                                             .padding(2.5)
                                     }                                }
                                 .frame(width: cellSize, height: cellSize)
+                                .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
+                                .accessibilityValue(statusForDate(date))
                         } else {
                             Color.clear
                                 .frame(width: cellSize, height: cellSize)

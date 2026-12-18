@@ -4,6 +4,7 @@ import WidgetKit
 struct WidgetHeatmapGrid: View {
     let columns: [HeatmapWeekColumn]
     let fillForDate: (Date) -> Color
+    var statusForDate: (Date) -> String = { _ in "" }
 
     var body: some View {
         GeometryReader { geo in
@@ -95,6 +96,8 @@ struct WidgetHeatmapGrid: View {
                                     }
                                 }
                                 .frame(width: layout.cellSize, height: layout.cellSize)
+                                .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
+                                .accessibilityValue(statusForDate(date))
                         } else {
                             Color.clear
                                 .frame(width: layout.cellSize, height: layout.cellSize)

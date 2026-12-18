@@ -11,6 +11,7 @@ import EventKit
 import Combine
 
 enum ReminderRepeatKind: String, CaseIterable, Identifiable, Codable {
+    case none
     case daily
     case everyXDays
     case weekly
@@ -21,6 +22,8 @@ enum ReminderRepeatKind: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
+        case .none:
+            return "Never"
         case .daily:
             return "Daily"
         case .everyXDays:
@@ -108,6 +111,8 @@ struct ReminderRepeatConfiguration: Equatable, Codable {
 
     var summaryText: String {
         switch kind {
+        case .none:
+            return "Never"
         case .daily:
             return "Daily"
 
@@ -132,6 +137,8 @@ struct ReminderRepeatConfiguration: Equatable, Codable {
 
     func makeRecurrenceRule() -> EKRecurrenceRule? {
         switch kind {
+        case .none:
+            return nil
         case .daily:
             return EKRecurrenceRule(
                 recurrenceWith: .daily,
@@ -246,6 +253,26 @@ final class ReminderFormModel: ObservableObject {
 
     /// Holds the EKReminder identifier when editing an existing reminder.
     let existingReminderID: String?
+    private var originalDueDate: Date?
+    private var originalHasDueDate: Bool?
+    private var originalRepeatConfiguration: ReminderRepeatConfiguration?
+
+    var dueDateWasEdited: Bool {
+        originalDueDate == nil || dueDate != originalDueDate || hasDueDate != originalHasDueDate
+    }
+
+    var recurrenceWasEdited: Bool {
+        originalRepeatConfiguration == nil || repeatConfiguration != originalRepeatConfiguration
+    }
+
+    func applySchedule(to reminder: EKReminder, calendar: Calendar = .current) {
+        if dueDateWasEdited {
+            reminder.dueDateComponents = dueDateComponents(using: calendar)
+        }
+        if recurrenceWasEdited {
+            reminder.recurrenceRules = recurrenceRule().map { [$0] } ?? []
+        }
+    }
 
     var isEditing: Bool {
         existingReminderID != nil
@@ -275,11 +302,11 @@ final class ReminderFormModel: ObservableObject {
         reminder: EKReminder,
         isRequiredForGreenSquare: Bool = true
     ) {
-        let dueDate = reminder.dueDateComponents?.date ?? Date()
+        let dueDate = reminder.dueDateComponents.flatMap { ($0.calendar ?? .current).date(from: $0) } ?? Date()
         let hasDueDate = reminder.dueDateComponents != nil
         let repeatConfiguration = ReminderRepeatConfiguration
             .fromRecurrenceRules(reminder.recurrenceRules)
-            ?? ReminderRepeatConfiguration()
+            ?? ReminderRepeatConfiguration(kind: .none)
 
         self.init(
             title: reminder.title,
@@ -291,6 +318,9 @@ final class ReminderFormModel: ObservableObject {
             repeatConfiguration: repeatConfiguration,
             existingReminderID: reminder.calendarItemIdentifier
         )
+        originalDueDate = dueDate
+        originalHasDueDate = hasDueDate
+        originalRepeatConfiguration = repeatConfiguration
     }
 
     var trimmedTitle: String {

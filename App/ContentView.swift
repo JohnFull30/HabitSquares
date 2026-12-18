@@ -18,6 +18,7 @@ struct ContentView: View {
     @State private var path = NavigationPath()
     @State private var activeSheet: ActiveSheet?
     @State private var habitPendingDelete: Habit?
+    @State private var refreshFailed = false
 
     @AppStorage("lastHistoryBackfillDay")
     private var lastHistoryBackfillDay: Double = 0
@@ -127,17 +128,40 @@ struct ContentView: View {
                 }
             }
     
+            .onOpenURL { url in
+                guard url.scheme == "habitsquares", url.host == "open" else { return }
+                activeSheet = nil
+                path = NavigationPath()
+                if let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "habit" })?.value,
+                   let habit = habitResults.first(where: { HabitID.stableString(for: $0.objectID) == id }) {
+                    path.append(habit.objectID)
+                }
+            }
             .onAppear {
-                logCoreDataHabits("onAppear")
                 syncTodayAndHistoryIfNeeded()
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
+                    syncTodayAndHistoryIfNeeded()
                     WidgetRefresh.push(viewContext)
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                syncTodayAndHistoryIfNeeded()
+                WidgetRefresh.push(viewContext)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                syncTodayAndHistoryIfNeeded()
+                WidgetRefresh.push(viewContext)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
                 syncTodayOnly()
+            }
+            .alert("Couldn’t refresh completions", isPresented: $refreshFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Check that HabitSquares has full Reminders access in Settings, then swipe down to try again. Your saved history is retained.")
             }
             .confirmDelete(
                 item: $habitPendingDelete,
@@ -166,7 +190,7 @@ struct ContentView: View {
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(.primary)
 
-            Text("Create yfour first habit square.\nLink Apple Reminders during setup, then watch your daily progress fill in.")
+            Text("Create your first habit square.\nLink Apple Reminders during setup, then watch your daily progress fill in.")
                 .font(.footnote)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -223,6 +247,14 @@ struct ContentView: View {
                 .padding(.horizontal, horizontalPadding)
                 .padding(.bottom, 100)
             }
+            .refreshable {
+                let succeeded = await HabitCompletionEngine.refreshFromReminders(in: viewContext)
+                if succeeded {
+                    lastHistoryBackfillDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+                } else {
+                    refreshFailed = true
+                }
+            }
         }
     }
 
@@ -250,6 +282,8 @@ struct ContentView: View {
                     y: 4
                 )
         }
+        .disabled(!purchaseManager.hasLoadedEntitlements && habitResults.count >= PurchaseManager.freeHabitLimit)
+        .accessibilityHint(purchaseManager.hasLoadedEntitlements ? "" : "Checking purchases")
     }
 
     struct HabitCardButtonStyle: ButtonStyle {
@@ -297,13 +331,4 @@ struct ContentView: View {
         }
     }
 
-    private func logCoreDataHabits(_ label: String) {
-        print("===== Core Data habits (\(label)) =====")
-        for habit in habitResults {
-            let id = habit.id?.uuidString ?? "nil"
-            let name = habit.name ?? "<unnamed>"
-            print(" - id: \(id), name: \(name)")
-        }
-        print("===== end =====")
-    }
 }

@@ -5,6 +5,54 @@ import EventKit
 
 @MainActor
 final class Habit_TrackerTests: XCTestCase {
+    func testTitleEditPreservesComplexSchedule() {
+        let store = EKEventStore()
+        let reminder = EKReminder(eventStore: store)
+        reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
+        reminder.title = "Original"
+        var due = DateComponents(year: 2026, month: 12, day: 20)
+        due.calendar = Calendar(identifier: .gregorian)
+        due.timeZone = TimeZone(secondsFromGMT: 3600)
+        reminder.dueDateComponents = due
+        let originalDueComponents = reminder.dueDateComponents
+        reminder.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .monthly, interval: 3,
+            end: EKRecurrenceEnd(occurrenceCount: 8))]
+        let form = ReminderFormModel(reminder: reminder)
+        form.title = "Renamed"
+        form.applySchedule(to: reminder)
+        XCTAssertEqual(reminder.dueDateComponents, originalDueComponents)
+        XCTAssertEqual(reminder.recurrenceRules?.first?.interval, 3)
+        XCTAssertEqual(reminder.recurrenceRules?.first?.recurrenceEnd?.occurrenceCount, 8)
+    }
+
+    func testNonRepeatingReminderStaysNonRepeating() {
+        let store = EKEventStore()
+        let reminder = EKReminder(eventStore: store)
+        reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
+        reminder.title = "One time"
+        let form = ReminderFormModel(reminder: reminder)
+        XCTAssertEqual(form.repeatConfiguration.kind, .none)
+        form.title = "Renamed"
+        form.applySchedule(to: reminder)
+        XCTAssertTrue(reminder.recurrenceRules?.isEmpty ?? true)
+        XCTAssertNil(reminder.dueDateComponents)
+    }
+
+    func testPublishedWidgetCacheReplacesEqualCountMembership() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for id in ["old", "new"] {
+            let payload = WidgetHabitTodayPayload(updatedAt: now, habitID: id, habitName: id,
+                totalRequired: 1, completedRequired: 0, isComplete: false, days: [])
+            WidgetSharedStore.publish(index: WidgetHabitsIndexPayload(updatedAt: now,
+                habits: [WidgetHabitStub(id: id, name: id, colorHex: nil)]), today: [payload],
+                snapshot: WidgetSnapshot(updatedAt: now, days: [], totalHabits: 1, completeHabits: 0), directory: directory)
+        }
+        XCTAssertNil(WidgetSharedStore.readToday(habitID: "old", directory: directory))
+        XCTAssertEqual(WidgetSharedStore.readToday(habitID: "new", directory: directory)?.habitID, "new")
+    }
+
     private let now = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 9, hour: 12))!
 
     private func context() -> NSManagedObjectContext {
@@ -134,6 +182,257 @@ final class Habit_TrackerTests: XCTestCase {
         XCTAssertEqual(today?.isComplete, false)
         XCTAssertTrue(past.isComplete)
         XCTAssertEqual(past.totalRequired, 3)
+    }
+
+    func testLiveCompletionWindowIncludesMidnightAndExcludesAdjacentDays() throws {
+        let context = context()
+        let habit = habit(in: context)
+        _ = link(habit, in: context)
+        let reminder = reminder()
+        let start = Calendar.current.startOfDay(for: now)
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: start)!
+        for (date, expected) in [(start.addingTimeInterval(-1), false), (start, true),
+                                 (end.addingTimeInterval(-1), true), (end, false)] {
+            reminder.completionDate = date
+            try HabitCompletionEngine.updateToday(in: context, reminders: [reminder], now: now)
+            let rows = try context.fetch(HabitCompletion.fetchRequest())
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertEqual(rows.first?.isComplete, expected)
+        }
+    }
+
+    func testAdvancedRecurringReminderCompletionReachesWidget() throws {
+        let context = context()
+        let habit = habit(in: context)
+        _ = link(habit, in: context)
+        let completed = reminder()
+        let pending = reminder(completed: false)
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now)!
+        let due = Calendar.current.dateComponents([.year, .month, .day], from: tomorrow)
+        completed.dueDateComponents = due
+        pending.dueDateComponents = due
+        let fetched = ReminderService.mergeTodayReminders(incomplete: [pending], completed: [completed],
+            day: now, includeCompletedRegardlessOfDueDate: true)
+        XCTAssertEqual(fetched.count, 2)
+        try HabitCompletionEngine.updateToday(in: context, reminders: fetched, now: now)
+        // Publish a current-day completion so the widget writer includes the fixture.
+        let completion = try XCTUnwrap(context.fetch(HabitCompletion.fetchRequest()).first)
+        XCTAssertTrue(completion.isComplete)
+        completion.date = Calendar.current.startOfDay(for: Date())
+        try context.save()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        WidgetDataWriter.writeSnapshot(in: context, directory: directory)
+        let payload = try XCTUnwrap(WidgetSharedStore.readToday(
+            habitID: HabitID.stableString(for: habit.objectID), directory: directory))
+        XCTAssertTrue(payload.isComplete)
+        XCTAssertEqual(payload.days.last?.isComplete, true)
+        XCTAssertEqual(payload.completedRequired, 1)
+        XCTAssertEqual(ReminderService.mergeTodayReminders(incomplete: [], completed: [completed],
+            day: now, includeCompletedRegardlessOfDueDate: false).count, 0)
+    }
+
+    func testLateIdentityAliasRestoresCompletionWithoutLosingOriginalLink() throws {
+        let context = context()
+        let habit = habit(in: context)
+        let link = link(habit, key: "original-local-id", in: context)
+        link.reminderKey = "original-local-id"
+        link.ekReminderID = "original-local-id"
+        let completed = reminder()
+        try HabitCompletionEngine.updateToday(in: context, reminders: [completed], now: now)
+        XCTAssertEqual(try context.count(for: HabitCompletion.fetchRequest()), 0)
+        // Represents an external ID learned from an exact lookup of the original ID.
+        ReminderLinkIdentity.remember(["original-local-id", "linked"], on: link)
+        XCTAssertEqual(ReminderLinkIdentity.storedKeys(link), ["original-local-id", "linked"])
+        try HabitCompletionEngine.updateToday(in: context, reminders: [completed], now: now)
+        XCTAssertTrue(try XCTUnwrap(context.fetch(HabitCompletion.fetchRequest()).first).isComplete)
+        XCTAssertEqual(link.reminderIdentifier, "original-local-id")
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
+        try HabitCompletionEngine.backfillHistory(in: context, doneKeysByDay: [yesterday: ["linked"]], now: now)
+        XCTAssertEqual(try context.count(for: HabitCompletion.fetchRequest()), 2)
+        XCTAssertFalse(ReminderLinkIdentity.matches(reminder(key: "unrelated"), link: link))
+    }
+
+    func testLearningAliasesNeverDropsDistinctKnownIdentities() throws {
+        let context = context()
+        let habit = habit(in: context)
+        let link = link(habit, key: "one", in: context)
+        link.reminderKey = "two"
+        link.ekReminderID = "three"
+        ReminderLinkIdentity.remember(["four"], on: link)
+        XCTAssertEqual(ReminderLinkIdentity.storedKeys(link), ["one", "two", "three"])
+    }
+
+    func testRecurringSplitIDsCreditScheduledDaysIncludingEarlyCompletion() throws {
+        let context = context()
+        let habit = habit(in: context, name: "Morning Workout")
+        _ = link(habit, key: "next-occurrence", in: context)
+        try context.save()
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let family = HabitCompletionEngine.ReminderFamily(created: now, calendarID: "same-calendar",
+            title: "Morning workout", notes: "Created by HabitSquares for habit: Morning Workout")
+        func occurrence(_ offset: Int, key: String, completed: Bool) -> HabitCompletionEngine.ReminderOccurrence {
+            .init(keys: [key], family: family, recurring: !completed, completed: completed,
+                  scheduledDate: calendar.date(byAdding: .day, value: offset, to: today),
+                  completionDate: completed ? calendar.date(byAdding: .day, value: min(offset, 0), to: today) : nil)
+        }
+        let occurrences = [occurrence(-1, key: "completed-9", completed: true),
+                           occurrence(0, key: "completed-10", completed: true),
+                           occurrence(1, key: "completed-11", completed: true),
+                           occurrence(2, key: "next-occurrence", completed: false)]
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: occurrences, now: today)
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: occurrences, now: today)
+        let rows = try context.fetch(HabitCompletion.fetchRequest())
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(rows.allSatisfy(\.isComplete))
+        XCTAssertEqual(Set(rows.compactMap(\.date)), Set([-1, 0, 1].compactMap { calendar.date(byAdding: .day, value: $0, to: today) }))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        WidgetDataWriter.writeSnapshot(in: context, directory: directory)
+        let payload = try XCTUnwrap(WidgetSharedStore.readToday(habitID: HabitID.stableString(for: habit.objectID), directory: directory))
+        XCTAssertEqual(payload.days.filter(\.isComplete).count, 3)
+        XCTAssertTrue(payload.isComplete)
+    }
+
+    func testRecurringRecoveryRejectsDifferentMetadataAndAmbiguousAnchors() throws {
+        let context = context()
+        let habit = habit(in: context)
+        let link = link(habit, key: "anchor", in: context)
+        let family = HabitCompletionEngine.ReminderFamily(created: now, calendarID: "calendar",
+            title: "Read", notes: "Created by HabitSquares for habit: Keep me")
+        let other = HabitCompletionEngine.ReminderFamily(created: now.addingTimeInterval(1), calendarID: "calendar",
+            title: "Read", notes: family.notes)
+        let anchor = HabitCompletionEngine.ReminderOccurrence(keys: ["anchor"], family: family,
+            recurring: true, completed: false, scheduledDate: now, completionDate: nil)
+        let wrong = HabitCompletionEngine.ReminderOccurrence(keys: ["wrong"], family: other,
+            recurring: false, completed: true, scheduledDate: now, completionDate: now)
+        XCTAssertEqual(HabitCompletionEngine.matchedOccurrences(for: link, allLinks: [link], occurrences: [anchor, wrong]).count, 1)
+        let duplicate = HabitCompletionEngine.ReminderOccurrence(keys: ["duplicate"], family: family,
+            recurring: true, completed: false, scheduledDate: now, completionDate: nil)
+        let completed = HabitCompletionEngine.ReminderOccurrence(keys: ["done"], family: family,
+            recurring: false, completed: true, scheduledDate: now, completionDate: now)
+        XCTAssertEqual(HabitCompletionEngine.matchedOccurrences(for: link, allLinks: [link], occurrences: [anchor, duplicate, completed]).count, 1)
+        let secondLink = self.link(habit, key: "done", in: context)
+        XCTAssertEqual(HabitCompletionEngine.matchedOccurrences(for: link, allLinks: [link, secondLink], occurrences: [anchor, completed]).count, 1)
+    }
+
+    func testScheduledSyncPreservesManualAndPastRowsAndMissingEvidence() throws {
+        let context = context()
+        let habit = habit(in: context)
+        _ = link(habit, key: "exact", in: context)
+        let past = row(habit, daysAgo: 1, source: "seed", complete: false, in: context)
+        let manual = row(habit, daysAgo: 0, source: "manual", complete: false, in: context)
+        try context.save()
+        let records = [past, manual].map { item in
+            HabitCompletionEngine.ReminderOccurrence(keys: ["exact"], family: nil, recurring: false,
+                completed: true, scheduledDate: item.date, completionDate: now)
+        }
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: records, now: now)
+        XCTAssertFalse(past.isComplete)
+        XCTAssertFalse(manual.isComplete)
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: [], now: now)
+        XCTAssertEqual(try context.count(for: HabitCompletion.fetchRequest()), 2)
+    }
+
+    func testDelayedImportPromotesYesterdayManagedRowWithoutReplacingItsID() throws {
+        let context = context()
+        let habit = habit(in: context)
+        _ = link(habit, key: "exact", in: context)
+        let yesterday = row(habit, daysAgo: 1, source: HabitCompletionEngine.liveSource,
+                            complete: false, in: context)
+        yesterday.totalRequired = 1
+        yesterday.completedRequired = 0
+        try context.save()
+        let originalID = yesterday.id
+        let completed = HabitCompletionEngine.ReminderOccurrence(keys: ["exact"], family: nil,
+            recurring: false, completed: true, scheduledDate: yesterday.date, completionDate: yesterday.date)
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: [completed], now: now)
+        XCTAssertTrue(yesterday.isComplete)
+        XCTAssertEqual(yesterday.completedRequired, 1)
+        XCTAssertEqual(yesterday.id, originalID)
+        XCTAssertEqual(try context.count(for: HabitCompletion.fetchRequest()), 1)
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: [], now: now)
+        XCTAssertTrue(yesterday.isComplete)
+    }
+
+    func testOverdueWorkoutCreditsActualDayAndRemovesOnlyItsManagedDueDayCredit() throws {
+        let context = context()
+        let habit = habit(in: context)
+        _ = link(habit, key: "exact", in: context)
+        let yesterday = row(habit, daysAgo: 1, source: HabitCompletionEngine.liveSource, in: context)
+        yesterday.totalRequired = 1
+        yesterday.completedRequired = 1
+        try context.save()
+        let originalID = yesterday.id
+        let completed = HabitCompletionEngine.ReminderOccurrence(keys: ["exact"], family: nil,
+            recurring: false, completed: true, scheduledDate: yesterday.date, completionDate: now)
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: [completed], now: now)
+        XCTAssertFalse(yesterday.isComplete)
+        XCTAssertEqual(yesterday.completedRequired, 0)
+        XCTAssertEqual(yesterday.id, originalID)
+        let today = try XCTUnwrap(context.fetch(HabitCompletion.fetchRequest()).first { $0 !== yesterday })
+        XCTAssertEqual(today.date, Calendar.current.startOfDay(for: now))
+        XCTAssertTrue(today.isComplete)
+        try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: [completed], now: now)
+        XCTAssertEqual(try context.count(for: HabitCompletion.fetchRequest()), 2)
+        XCTAssertTrue(today.isComplete)
+    }
+
+    func testMovingLateCreditNeverClearsManualOrUnexplainedHistory() throws {
+        for source in [nil, "manual", "seed"] as [String?] {
+            let context = context()
+            let habit = habit(in: context)
+            _ = link(habit, key: "exact", in: context)
+            let past = row(habit, daysAgo: 1, source: source, in: context)
+            past.totalRequired = 1
+            past.completedRequired = 1
+            try context.save()
+            let completed = HabitCompletionEngine.ReminderOccurrence(keys: ["exact"], family: nil,
+                recurring: false, completed: true, scheduledDate: past.date, completionDate: now)
+            try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: [completed], now: now)
+            XCTAssertTrue(past.isComplete)
+            XCTAssertEqual(past.source, source)
+        }
+    }
+
+    func testNewListRejectsBlankNameBeforeWritingToReminders() throws {
+        let store = EKEventStore()
+        XCTAssertThrowsError(try ReminderListStore.create(title: " \n  ", sourceID: nil, in: store)) { error in
+            guard case ReminderListStore.CreationError.emptyName = error else {
+                return XCTFail("Expected a blank-list-name error")
+            }
+        }
+    }
+
+    func testNewReminderListPersistsAndAcceptsAReminder() async throws {
+#if targetEnvironment(simulator)
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+            throw XCTSkip("Simulator needs full Reminders access for the EventKit integration check")
+        }
+        let store = EKEventStore()
+        let source = try XCTUnwrap(ReminderListStore.accounts(in: store).first)
+        let name = "HabitSquares list test \(UUID().uuidString)"
+        let list = try ReminderListStore.create(title: "  \(name)  ", sourceID: source.sourceIdentifier, in: store)
+        defer { try? store.removeCalendar(list, commit: true) }
+        XCTAssertEqual(list.title, name)
+        XCTAssertEqual(list.source.sourceIdentifier, source.sourceIdentifier)
+        XCTAssertTrue(ReminderListStore.editableLists(in: store).contains { $0.calendarIdentifier == list.calendarIdentifier })
+        let empty: [EKReminder]? = await withCheckedContinuation { continuation in
+            store.fetchReminders(matching: store.predicateForReminders(in: [list])) { continuation.resume(returning: $0) }
+        }
+        XCTAssertEqual(try XCTUnwrap(empty).count, 0)
+        let reminder = EKReminder(eventStore: store)
+        reminder.title = "Test reminder in new list"
+        reminder.calendar = list
+        try store.save(reminder, commit: true)
+        let fetched = try XCTUnwrap(store.calendarItem(withIdentifier: reminder.calendarItemIdentifier) as? EKReminder)
+        XCTAssertEqual(fetched.calendar.calendarIdentifier, list.calendarIdentifier)
+#else
+        throw XCTSkip("Disposable list creation is tested on the simulator only")
+#endif
     }
 
     func testLegacyAndManualTodayRowsArePreserved() throws {

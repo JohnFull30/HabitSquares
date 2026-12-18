@@ -12,7 +12,13 @@ struct HabitHeatmapView: View {
     private let cal = Calendar.autoupdatingCurrent
     private let palette = HeatmapPalette()
 
-    @State private var completionByDay: [Date: HabitCompletion] = [:]
+    private struct CompletionProgress {
+        let isComplete: Bool
+        let completedRequired: Int
+        let totalRequired: Int
+    }
+
+    @State private var completionByDay: [Date: CompletionProgress] = [:]
 
     private func dayKey(_ date: Date) -> Date {
         cal.startOfDay(for: date)
@@ -24,7 +30,7 @@ struct HabitHeatmapView: View {
     }
 
     private var tomorrowStart: Date {
-        cal.date(byAdding: .day, value: 1, to: dayKey(.now))!
+        cal.date(byAdding: .day, value: 7, to: dayKey(.now))!
     }
 
     private var heatmapColumns: [HeatmapWeekColumn] {
@@ -45,7 +51,11 @@ struct HabitHeatmapView: View {
             CalendarHeatmapGridView(
                 columns: heatmapColumns,
                 fillForDate: fillColor(for:),
-                compactLayout: compactLayout
+                compactLayout: compactLayout,
+                statusForDate: { date in
+                    guard let progress = completionByDay[dayKey(date)] else { return "No recorded completion" }
+                    return progress.isComplete ? "Complete" : "\(progress.completedRequired) of \(progress.totalRequired) required reminders complete"
+                }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, compactLayout ? -6 : 0)
@@ -53,6 +63,16 @@ struct HabitHeatmapView: View {
         .padding(.leading, compactLayout ? -2 : 0)
         .hsCard()
         .task {
+            loadCompletions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextDidSave,
+                                                        object: viewContext)) { _ in
+            loadCompletions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            loadCompletions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             loadCompletions()
         }
         .onChange(of: habit.objectID) { _, _ in
@@ -87,12 +107,16 @@ struct HabitHeatmapView: View {
 
         do {
             let results = try viewContext.fetch(req)
-            var dict: [Date: HabitCompletion] = [:]
+            var dict: [Date: CompletionProgress] = [:]
             dict.reserveCapacity(results.count)
 
             for completion in results {
                 if let date = completion.date {
-                    dict[dayKey(date)] = completion
+                    dict[dayKey(date)] = CompletionProgress(
+                        isComplete: completion.isComplete,
+                        completedRequired: Int(completion.completedRequired),
+                        totalRequired: Int(completion.totalRequired)
+                    )
                 }
             }
 

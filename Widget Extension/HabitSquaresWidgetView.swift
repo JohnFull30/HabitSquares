@@ -41,8 +41,8 @@ struct HabitSquaresWidgetView: View {
 
     private var heatmapColumns: [HeatmapWeekColumn] {
         HabitHeatmapBuilder.buildGrid(
-            dayCount: 366,
-            endingAt: Date(),
+            dayCount: family == .systemSmall ? 30 : 60,
+            endingAt: entry.date,
             completedDates: completedDates,
             calendar: calendar
         )
@@ -86,7 +86,10 @@ struct HabitSquaresWidgetView: View {
 
             WidgetHeatmapGrid(
                 columns: heatmapColumns,
-                fillForDate: fillColor(for:)
+                fillForDate: fillColor(for:),
+                statusForDate: { date in
+                    completedDates.contains(calendar.startOfDay(for: date)) ? "Complete" : "No recorded completion"
+                }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -115,7 +118,13 @@ struct HabitSquaresWidgetView: View {
 
     private var widgetURL: URL? {
         if let id = entry.configuration.habit?.id {
-            return URL(string: "habitsquares://open?habit=\(id)")
+            return { () -> URL? in
+                var components = URLComponents()
+                components.scheme = "habitsquares"
+                components.host = "open"
+                components.queryItems = [URLQueryItem(name: "habit", value: id)]
+                return components.url
+            }()
         } else {
             return URL(string: "habitsquares://open")
         }

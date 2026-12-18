@@ -18,3 +18,17 @@ fastlane/test_output
 
 # Other
 *.xcworkspace/xcuserdata/
+
+# Local credentials, exports and databases
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.mobileprovision
+*.xcarchive/
+*.ipa
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.xcresult/

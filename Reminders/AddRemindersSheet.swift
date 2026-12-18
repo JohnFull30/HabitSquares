@@ -13,6 +13,8 @@ struct AddRemindersSheet: View {
     @StateObject private var accessCoordinator = ReminderAccessCoordinator()
 
     @State private var showNewReminderSheet = false
+    @State private var showNewListSheet = false
+    @State private var reminderCalendars: [EKCalendar] = []
     @State private var isSavingLinks = false
     @State private var linkSaveError: String?
     @State private var isReloadingFromCoordinator = false
@@ -118,6 +120,14 @@ struct AddRemindersSheet: View {
                 .onReceive(eventKitSyncCoordinator.$refreshTick) { _ in
                     guard accessCoordinator.accessState == .authorized else { return }
                     reloadFromCoordinator()
+                }
+                .sheet(isPresented: $showNewListSheet) {
+                    NewReminderListSheet(eventStore: store, preferredCalendarID: selectedCalendarID) { list in
+                        reminderCalendars = ReminderListStore.editableLists(in: store)
+                        selectedCalendarID = list.calendarIdentifier
+                        filterMode = .all
+                        query = ""
+                    }
                 }
                 .sheet(isPresented: $showNewReminderSheet) {
                     NewReminderSheet(
@@ -236,46 +246,51 @@ struct AddRemindersSheet: View {
 
     private var glassHeader: some View {
         VStack(spacing: 10) {
-            if !availableCalendars.isEmpty {
-                HStack {
-                    Text("List")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            HStack {
+                Text("List")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
-                    Spacer()
+                Spacer()
 
-                    Menu {
-                        Button("All Lists") {
-                            selectedCalendarID = nil
-                        }
+                Menu {
+                    Button { showNewListSheet = true } label: {
+                        Label("New List…", systemImage: "plus")
+                    }
+                    Divider()
 
-                        Divider()
+                    Button("All Lists") {
+                        selectedCalendarID = nil
+                    }
 
-                        ForEach(orderedCalendars, id: \.calendarIdentifier) { cal in
-                            Button {
-                                selectedCalendarID = cal.calendarIdentifier
-                            } label: {
-                                if selectedCalendarID == cal.calendarIdentifier {
-                                    Label(cal.title, systemImage: "checkmark")
-                                } else {
-                                    Text(cal.title)
-                                }
+                    Divider()
+
+                    ForEach(orderedCalendars, id: \.calendarIdentifier) { cal in
+                        Button {
+                            selectedCalendarID = cal.calendarIdentifier
+                        } label: {
+                            if selectedCalendarID == cal.calendarIdentifier {
+                                Label(cal.title, systemImage: "checkmark")
+                            } else {
+                                Text(cal.title)
                             }
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(selectedCalendarTitle)
-                                .foregroundStyle(.primary)
-
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(.thinMaterial, in: Capsule())
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(selectedCalendarTitle)
+                            .foregroundStyle(.primary)
+
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.thinMaterial, in: Capsule())
                 }
+                .menuOrder(.fixed)
+                .accessibilityIdentifier("reminderListMenu")
             }
 
             TextField("Search reminders", text: $query)
@@ -306,12 +321,7 @@ struct AddRemindersSheet: View {
     }
 
     private var availableCalendars: [EKCalendar] {
-        let dict = Dictionary(grouping: eligibleReminders, by: { $0.calendar.calendarIdentifier })
-        let calendars = dict.values.compactMap { $0.first?.calendar }
-
-        return calendars.sorted {
-            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-        }
+        reminderCalendars
     }
 
     private var orderedCalendars: [EKCalendar] {
@@ -539,6 +549,7 @@ struct AddRemindersSheet: View {
 
         await MainActor.run {
             allReminders = reminders
+            reminderCalendars = ReminderListStore.editableLists(in: store)
             hydrateAlreadyLinked()
 
             if selectedCalendarID == nil {

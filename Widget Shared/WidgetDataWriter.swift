@@ -17,7 +17,7 @@ enum WidgetDataWriter {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
         let start = cal.date(byAdding: .day, value: -(dayCount - 1), to: today) ?? today
-        let endExclusive = cal.date(byAdding: .day, value: 1, to: today) ?? today
+        let endExclusive = cal.date(byAdding: .day, value: 7, to: today) ?? today
 
         // yyyy-MM-dd key
         let fmt = DateFormatter()
@@ -74,9 +74,8 @@ enum WidgetDataWriter {
             return WidgetHabitStub(id: hid, name: name, colorHex: nil)
         }
 
-        WidgetSharedStore.writeHabitsIndex(
-            WidgetHabitsIndexPayload(updatedAt: Date(), habits: stubs), directory: directory
-        )
+        let index = WidgetHabitsIndexPayload(updatedAt: Date(), habits: stubs)
+        var payloads: [WidgetHabitTodayPayload] = []
 
         // 2) Write per-habit payload
         for h in habits {
@@ -86,10 +85,16 @@ enum WidgetDataWriter {
             let map = completeByHabitAndDay[hid] ?? [:]
 
             // Days: oldest -> newest, last is today
-            let days: [WidgetDay] = (0..<dayCount).map { i in
+            var days: [WidgetDay] = (0..<dayCount).map { i in
                 let d = cal.date(byAdding: .day, value: i - (dayCount - 1), to: today) ?? today
                 let dk = dayKey(d)
                 return WidgetDay(dateKey: dk, isComplete: map[dk] ?? false)
+            }
+
+            for offset in 1...6 {
+                let date = cal.date(byAdding: .day, value: offset, to: today) ?? today
+                let key = dayKey(date)
+                if map[key] == true { days.append(WidgetDay(dateKey: key, isComplete: true)) }
             }
 
             // Today totals from today's HabitCompletion (if any)
@@ -108,12 +113,12 @@ enum WidgetDataWriter {
                 days: days
             )
 
-            WidgetSharedStore.writeToday(payload, directory: directory)
+            payloads.append(payload)
         }
 
         // 3) Snapshot fallback (all habits complete on that day)
         let totalHabits = habits.count
-        let overallDays: [WidgetDay] = (0..<dayCount).map { i in
+        var overallDays: [WidgetDay] = (0..<dayCount).map { i in
             let d = cal.date(byAdding: .day, value: i - (dayCount - 1), to: today) ?? today
             let dk = dayKey(d)
 
@@ -124,6 +129,14 @@ enum WidgetDataWriter {
                 return (completeByHabitAndDay[hid]?[dk] ?? false) == true
             }
             return WidgetDay(dateKey: dk, isComplete: allDone)
+        }
+
+        for offset in 1...6 where totalHabits > 0 {
+            let date = cal.date(byAdding: .day, value: offset, to: today) ?? today
+            let key = dayKey(date)
+            if habits.allSatisfy({ completeByHabitAndDay[HabitID.stableString(for: $0.objectID)]?[key] == true }) {
+                overallDays.append(WidgetDay(dateKey: key, isComplete: true))
+            }
         }
 
         let completeHabitsToday = habits.filter { h in
@@ -138,7 +151,7 @@ enum WidgetDataWriter {
             completeHabits: completeHabitsToday
         )
 
-        WidgetSharedStore.writeSnapshot(snapshot, directory: directory)
+        WidgetSharedStore.publish(index: index, today: payloads, snapshot: snapshot, directory: directory)
     }
 }
 

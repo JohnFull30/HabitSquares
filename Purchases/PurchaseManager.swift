@@ -33,6 +33,7 @@ final class PurchaseManager: ObservableObject {
 
     @Published private(set) var products: [Product] = []
     @Published private(set) var purchasedProductIDs: Set<String> = []
+    @Published private(set) var hasLoadedEntitlements = false
     @Published private(set) var isLoading = false
     @Published private(set) var activePurchaseProductID: String?
     @Published var errorMessage: String?
@@ -69,14 +70,14 @@ final class PurchaseManager: ObservableObject {
         transactionUpdatesTask = Task { [weak self] in
             for await result in Transaction.updates {
                 guard let self else { return }
-                print("Transaction update received")
                 await self.handle(transactionResult: result)
             }
         }
 
         Task {
-            await loadProducts()
+            async let catalog: Void = loadProducts()
             await updatePurchasedProducts()
+            await catalog
         }
     }
 
@@ -89,22 +90,18 @@ final class PurchaseManager: ObservableObject {
         defer { isLoading = false }
 
         do {
-            print("Loading StoreKit products: \(ProductID.all.sorted())")
             let loadedProducts = try await Product.products(for: ProductID.all)
             products = loadedProducts.sorted { lhs, rhs in
                 sortOrder(for: lhs.id) < sortOrder(for: rhs.id)
             }
-            print("Loaded StoreKit products: \(products.map(\.id))")
         } catch {
             errorMessage = "Unable to load purchases. Please try again later."
-            print("Failed to load StoreKit products: \(error)")
         }
     }
 
     func purchase(_ product: Product, quantity: Int = 1) async {
         let safeQuantity = max(1, quantity)
 
-        print("PURCHASE STARTED: \(product.id), quantity: \(safeQuantity)")
         errorMessage = nil
         activePurchaseProductID = product.id
         defer { activePurchaseProductID = nil }
@@ -119,35 +116,28 @@ final class PurchaseManager: ObservableObject {
 
             switch result {
             case .success(let verification):
-                print("PURCHASE RESULT SUCCESS: \(product.id), quantity: \(safeQuantity)")
 
                 let transaction: Transaction
                 do {
                     transaction = try checkVerified(verification)
                 } catch {
-                    print("VERIFICATION FAILED: \(product.id), error: \(error)")
                     throw error
                 }
 
                 await transaction.finish()
-                print("TRANSACTION FINISHED: \(transaction.productID), transactionID: \(transaction.id)")
                 await updatePurchasedProducts()
 
             case .userCancelled:
-                print("PURCHASE CANCELLED: \(product.id)")
                 break
 
             case .pending:
-                print("PURCHASE RESULT PENDING: \(product.id)")
                 errorMessage = "Purchase is pending approval."
 
             @unknown default:
-                print("Unknown purchase result for product: \(product.id)")
                 errorMessage = "Unable to complete purchase."
             }
         } catch {
             errorMessage = "Unable to complete purchase. Please try again."
-            print("Failed to purchase \(product.id): \(error)")
         }
     }
 
@@ -155,12 +145,10 @@ final class PurchaseManager: ObservableObject {
         errorMessage = nil
 
         do {
-            print("Restore purchases started")
             try await AppStore.sync()
             await updatePurchasedProducts()
         } catch {
             errorMessage = "Unable to restore purchases. Please try again."
-            print("Failed to restore purchases: \(error)")
         }
     }
 
@@ -170,15 +158,12 @@ final class PurchaseManager: ObservableObject {
             do {
                 transaction = try checkVerified(result)
             } catch {
-                print("VERIFICATION FAILED: transaction update, error: \(error)")
                 throw error
             }
 
             await transaction.finish()
-            print("TRANSACTION FINISHED: \(transaction.productID), transactionID: \(transaction.id)")
             await updatePurchasedProducts()
         } catch {
-            print("Received unverified transaction: \(error)")
         }
     }
 
@@ -195,13 +180,11 @@ final class PurchaseManager: ObservableObject {
                     purchasedIDs.insert(transaction.productID)
                 }
             } catch {
-                print("Skipping unverified entitlement: \(error)")
             }
         }
 
         purchasedProductIDs = purchasedIDs
-        print("ENTITLEMENTS REFRESHED: \(purchasedProductIDs.sorted())")
-        print("IS PRO: \(isPro)")
+        hasLoadedEntitlements = true
     }
 
     private func checkVerified<T>(_ result: VerificationResult<T>) throws -> T {

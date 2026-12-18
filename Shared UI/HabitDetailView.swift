@@ -40,6 +40,7 @@ struct HabitDetailView: View {
                     Label("Add Reminders", systemImage: "plus")
                 }
             }
+            HabitCompletionSyncSection(habit: habit)
 #if DEBUG
             if AppFlags.showDevTools {
                 Section(
@@ -126,7 +127,7 @@ struct HabitDetailView: View {
             Spacer()
 
             Toggle(
-                "",
+                "Required for green square: \(displayTitle(for: link))",
                 isOn: Binding(
                     get: { link.isRequired },
                     set: { newValue in
@@ -574,3 +575,85 @@ struct HabitDetailDebugToolsSection: View {
     }
 }
 #endif
+
+/// A user-triggered check makes missing permission, fetch failure and identity mismatches visible.
+private struct HabitCompletionSyncSection: View {
+    @ObservedObject var habit: Habit
+    @Environment(\.managedObjectContext) private var context
+    @State private var checking = false
+    @State private var report: String?
+
+    var body: some View {
+        Section("Completion Sync") {
+            Button(checking ? "Checking…" : "Check & Sync") {
+                Task { await checkAndSync() }
+            }
+            .disabled(checking)
+            if let report {
+                Text(report)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    @MainActor
+    private func checkAndSync() async {
+        checking = true
+        defer { checking = false }
+        let store = EKEventStore()
+        do {
+            let allowed = try await store.requestFullAccessToReminders()
+            guard allowed else {
+                report = "Reminders access is unavailable. Allow full access in Settings to sync completions."
+                return
+            }
+            let calendar = Calendar.current
+            let now = Date()
+            let today = calendar.startOfDay(for: now)
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+            let start = calendar.date(byAdding: .day, value: -364, to: today)!
+            let calendars = store.calendars(for: .reminder)
+            let completedPredicate = store.predicateForCompletedReminders(
+                withCompletionDateStarting: start, ending: tomorrow, calendars: calendars)
+            let incompletePredicate = store.predicateForIncompleteReminders(
+                withDueDateStarting: today, ending: tomorrow, calendars: calendars)
+            let completed: [EKReminder]? = await withCheckedContinuation { continuation in
+                store.fetchReminders(matching: completedPredicate) { continuation.resume(returning: $0) }
+            }
+            let incomplete: [EKReminder]? = await withCheckedContinuation { continuation in
+                store.fetchReminders(matching: incompletePredicate) { continuation.resume(returning: $0) }
+            }
+            guard let completed, incomplete != nil else {
+                report = "Apple Reminders could not finish the fetch. No completion data was changed. Try again."
+                return
+            }
+            let allPredicate = store.predicateForReminders(in: calendars)
+            let all: [EKReminder]? = await withCheckedContinuation { continuation in
+                store.fetchReminders(matching: allPredicate) { continuation.resume(returning: $0) }
+            }
+            guard let all else { report = "Apple Reminders could not finish the fetch. Try again."; return }
+            let occurrences = all.map(HabitCompletionEngine.ReminderOccurrence.init)
+            let allLinks = try context.fetch(HabitReminderLink.fetchRequest())
+            let required = allLinks.filter { $0.habit == habit && $0.isRequired }
+            let matches = required.flatMap {
+                HabitCompletionEngine.matchedOccurrences(for: $0, allLinks: allLinks, occurrences: occurrences)
+            }.filter(\.completed)
+            let linkedTitles = Set(required.compactMap { $0.title?.lowercased() })
+            let sameTitleCount = completed.filter { linkedTitles.contains($0.title.lowercased()) }.count
+            let knownIDs = Set(required.flatMap { ReminderLinkIdentity.storedKeys($0) }).count
+            let todayCompleted = completed.filter {
+                $0.completionDate.map { calendar.isDate($0, inSameDayAs: today) } == true
+            }
+            try HabitCompletionEngine.syncScheduledRecords(in: context, occurrences: occurrences, now: now)
+            WidgetRefresh.push(context)
+            let request = HabitCompletion.fetchRequest()
+            request.predicate = NSPredicate(format: "habit == %@ AND isComplete == YES", habit)
+            let saved = try context.count(for: request)
+            report = "Required reminders: \(required.count)\nCompleted returned by Apple (365 days): \(completed.count)\nCompleted today: \(todayCompleted.count)\nCompletions matching this habit: \(matches.count)\nSaved completed days: \(saved)\nKnown reminder IDs: \(knownIDs)\nSame-title completions (not auto-matched): \(sameTitleCount)"
+        } catch {
+            report = "Sync could not finish: \(error.localizedDescription)"
+        }
+    }
+}

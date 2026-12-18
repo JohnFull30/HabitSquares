@@ -41,8 +41,14 @@ struct HabitSquaresProvider: AppIntentTimelineProvider {
             selectedHabitPayload: result.payload
         )
 
+        let midnight = Calendar.current.date(byAdding: .day, value: 1,
+            to: Calendar.current.startOfDay(for: entry.date)) ?? entry.date.addingTimeInterval(86400)
+        var nextSnapshot = result.snapshot
+        nextSnapshot.completeHabits = 0
+        let midnightEntry = HabitSquaresEntry(date: midnight, configuration: configuration,
+            snapshot: nextSnapshot, selectedHabitPayload: nil)
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: .now) ?? .now.addingTimeInterval(15 * 60)
-        return Timeline(entries: [entry], policy: .after(next))
+        return Timeline(entries: [entry, midnightEntry], policy: .after(next))
     }
 
     // MARK: Snapshot loader
@@ -68,7 +74,11 @@ struct HabitSquaresProvider: AppIntentTimelineProvider {
         }
 
         if let snap = WidgetSharedStore.readSnapshot() {
-            return (snap, nil)
+            var current = snap
+            if !Calendar.current.isDate(snap.updatedAt, inSameDayAs: .now) {
+                current.completeHabits = 0
+            }
+            return (current, nil)
         }
 
         return (WidgetSnapshotStore.placeholder(dayCount: 60), nil)

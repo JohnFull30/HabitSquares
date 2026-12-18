@@ -1,5 +1,6 @@
 import SwiftUI
 import EventKit
+import UIKit
 
 struct NewReminderSheet: View {
     let eventStore: EKEventStore
@@ -14,6 +15,7 @@ struct NewReminderSheet: View {
     @StateObject private var accessCoordinator = ReminderAccessCoordinator()
 
     @State private var calendars: [EKCalendar] = []
+    @State private var showingNewList = false
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var hasAttemptedAccessRequest = false
@@ -92,6 +94,12 @@ struct NewReminderSheet: View {
                 .task {
                     await prepareReminderAccessAndData()
                 }
+                .sheet(isPresented: $showingNewList) {
+                    NewReminderListSheet(eventStore: eventStore, preferredCalendarID: form.selectedCalendarID) { list in
+                        calendars = ReminderListStore.editableLists(in: eventStore)
+                        form.selectedCalendarID = list.calendarIdentifier
+                    }
+                }
         }
     }
 
@@ -139,8 +147,14 @@ struct NewReminderSheet: View {
 
     private var whereSection: some View {
         Section("Where") {
+            Button {
+                showingNewList = true
+            } label: {
+                Label("New List…", systemImage: "plus")
+            }
             if calendars.isEmpty {
-                Text("Loading lists…")
+                Text("No editable lists. Create a list to get started.")
+                    .foregroundStyle(.secondary)
             } else {
                 Picker("List", selection: calendarSelectionBinding) {
                     ForEach(calendars, id: \.calendarIdentifier) { cal in
@@ -153,6 +167,11 @@ struct NewReminderSheet: View {
 
     private var scheduleSection: some View {
         Section("Schedule") {
+            if isEditing {
+                Text("Existing dates and repeat rules are preserved unless you change their controls. Changing Repeat replaces the original schedule, including custom rules and end dates.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             Toggle("Set due time", isOn: $form.hasDueDate)
 
             if form.hasDueDate {
@@ -170,7 +189,7 @@ struct NewReminderSheet: View {
             }
 
             switch form.repeatConfiguration.kind {
-            case .daily:
+            case .none, .daily:
                 EmptyView()
 
             case .everyXDays:
@@ -278,8 +297,7 @@ struct NewReminderSheet: View {
     }
 
     private func loadCalendars() async {
-        let cals = eventStore.calendars(for: .reminder)
-            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let cals = ReminderListStore.editableLists(in: eventStore)
 
         let systemDefaultID = eventStore.defaultCalendarForNewReminders()?.calendarIdentifier
         let existingReminderCalendarID = existingReminder?.calendar.calendarIdentifier
@@ -349,8 +367,12 @@ struct NewReminderSheet: View {
                 reminder.notes = form.notes
             }
 
-            reminder.dueDateComponents = effectiveDueDateComponents()
-            reminder.recurrenceRules = [form.repeatConfiguration.makeRecurrenceRule()].compactMap { $0 }
+            if existingReminder == nil {
+                reminder.dueDateComponents = effectiveDueDateComponents()
+                reminder.recurrenceRules = [form.repeatConfiguration.makeRecurrenceRule()].compactMap { $0 }
+            } else {
+                form.applySchedule(to: reminder)
+            }
 
             try eventStore.save(reminder, commit: true)
 
@@ -362,6 +384,132 @@ struct NewReminderSheet: View {
             await MainActor.run {
                 errorMessage = "Couldn’t save reminder: \(error.localizedDescription)"
             }
+        }
+    }
+}
+
+
+@MainActor
+enum ReminderListStore {
+    enum CreationError: LocalizedError {
+        case emptyName, accessUnavailable, accountUnavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .emptyName: return "Enter a name for your list."
+            case .accessUnavailable: return "Allow full Reminders access in Settings, then try again."
+            case .accountUnavailable: return "That Reminders account is no longer available. Choose another account."
+            }
+        }
+    }
+
+    static func editableLists(in store: EKEventStore) -> [EKCalendar] {
+        store.calendars(for: .reminder).filter(\.allowsContentModifications)
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    static func accounts(in store: EKEventStore) -> [EKSource] {
+        let writableSources = Set(editableLists(in: store).map { $0.source.sourceIdentifier })
+        return store.sources.filter { source in
+            guard !source.isDelegate else { return false }
+            if writableSources.contains(source.sourceIdentifier) { return true }
+            switch source.sourceType {
+            case .local, .calDAV, .exchange, .mobileMe: return true
+            default: return false
+            }
+        }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    static func create(title: String, sourceID: String?, in store: EKEventStore) throws -> EKCalendar {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw CreationError.emptyName }
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+            throw CreationError.accessUnavailable
+        }
+        guard let source = accounts(in: store).first(where: { $0.sourceIdentifier == sourceID }) else {
+            throw CreationError.accountUnavailable
+        }
+        let list = EKCalendar(for: .reminder, eventStore: store)
+        list.title = title
+        list.source = source
+        list.cgColor = UIColor.systemGreen.cgColor
+        try store.saveCalendar(list, commit: true)
+        return list
+    }
+}
+
+struct NewReminderListSheet: View {
+    let eventStore: EKEventStore
+    let preferredCalendarID: String?
+    let onCreate: (EKCalendar) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var accounts: [EKSource] = []
+    @State private var selectedSourceID: String?
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Name") {
+                    TextField("List name", text: $name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .onSubmit { createList() }
+                }
+                Section {
+                    if accounts.isEmpty {
+                        Text("No Reminders accounts are available. Add an account with Reminders enabled in Settings.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("Account", selection: $selectedSourceID) {
+                            ForEach(accounts, id: \.sourceIdentifier) { source in
+                                Text(source.title).tag(Optional(source.sourceIdentifier))
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("This list will also appear in Apple Reminders.")
+                }
+                if let errorMessage {
+                    Section { Text(errorMessage).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("New List")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Creating…" : "Create List", action: createList)
+                        .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedSourceID == nil)
+                }
+            }
+            .interactiveDismissDisabled(saving)
+            .task {
+                accounts = ReminderListStore.accounts(in: eventStore)
+                let preferred = preferredCalendarID.flatMap { eventStore.calendar(withIdentifier: $0)?.source.sourceIdentifier }
+                    ?? eventStore.defaultCalendarForNewReminders()?.source.sourceIdentifier
+                selectedSourceID = accounts.first(where: { $0.sourceIdentifier == preferred })?.sourceIdentifier
+                    ?? accounts.first?.sourceIdentifier
+            }
+        }
+    }
+
+    private func createList() {
+        guard !saving, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              selectedSourceID != nil else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            let list = try ReminderListStore.create(title: name, sourceID: selectedSourceID, in: eventStore)
+            onCreate(list)
+            dismiss()
+        } catch {
+            errorMessage = "Couldn’t create the list: \(error.localizedDescription)"
         }
     }
 }

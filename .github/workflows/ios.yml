@@ -1,0 +1,22 @@
+name: iOS checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select available iPhone simulator
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j']))['devices']
+          candidates = [d for runtime, rows in devices.items() if 'iOS' in runtime for d in rows if d['name'].startswith('iPhone')]
+          if not candidates:
+              raise SystemExit('No iPhone simulator available')
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write('SIMULATOR_ID=' + candidates[-1]['udid'] + '\n')
+          PY
+      - name: Build and run unit tests
+        run: xcodebuild -project habitSqaures.xcodeproj -scheme 'Habit Tracker' -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -only-testing:habitSqauresTests test CODE_SIGNING_ALLOWED=NO

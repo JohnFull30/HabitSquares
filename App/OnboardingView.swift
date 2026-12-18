@@ -29,7 +29,7 @@ struct OnboardingView: View {
 
             TabView(selection: $currentPage) {
                 ForEach(Array(pages.enumerated()), id: \.offset) { index, page in
-                    OnboardingCardView(page: page)
+                    OnboardingCardView(page: page, showsLogo: index == 0)
                         .tag(index)
                         .padding(.horizontal, 24)
                         .padding(.bottom, 24)
@@ -71,18 +71,28 @@ struct OnboardingView: View {
 
 private struct OnboardingCardView: View {
     let page: OnboardingPage
+    let showsLogo: Bool
 
     var body: some View {
         VStack(spacing: 24) {
             Spacer()
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(.thinMaterial)
+            if showsLogo {
+                Image("HabitSquaresLogo")
+                    .resizable()
+                    .scaledToFit()
                     .frame(width: 150, height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .accessibilityHidden(true)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(.thinMaterial)
+                        .frame(width: 150, height: 150)
 
-                Image(systemName: page.systemImage)
-                    .font(.system(size: 54, weight: .semibold))
+                    Image(systemName: page.systemImage)
+                        .font(.system(size: 54, weight: .semibold))
+                }
             }
 
             VStack(spacing: 12) {
