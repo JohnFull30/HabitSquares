@@ -18,6 +18,7 @@ final class Habit_TrackerTests: XCTestCase {
         reminder.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .monthly, interval: 3,
             end: EKRecurrenceEnd(occurrenceCount: 8))]
         let form = ReminderFormModel(reminder: reminder)
+        XCTAssertNil(form.selectedCalendarID, "An unsaved calendar has no persistent list identity")
         form.title = "Renamed"
         form.applySchedule(to: reminder)
         XCTAssertEqual(reminder.dueDateComponents, originalDueComponents)
@@ -31,6 +32,7 @@ final class Habit_TrackerTests: XCTestCase {
         reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
         reminder.title = "One time"
         let form = ReminderFormModel(reminder: reminder)
+        XCTAssertNil(form.selectedCalendarID, "An unsaved calendar has no persistent list identity")
         XCTAssertEqual(form.repeatConfiguration.kind, .none)
         form.title = "Renamed"
         form.applySchedule(to: reminder)
