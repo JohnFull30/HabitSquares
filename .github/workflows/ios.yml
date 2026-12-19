@@ -20,3 +20,17 @@ jobs:
           PY
       - name: Build and run unit tests
         run: xcodebuild -project habitSqaures.xcodeproj -scheme 'Habit Tracker' -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -only-testing:habitSqauresTests test CODE_SIGNING_ALLOWED=NO
+      - name: Collect test-host crash diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          roots = [Path.home() / 'Library/Logs/DiagnosticReports', Path.home() / 'Library/Developer/CoreSimulator/Devices']
+          reports = []
+          for root in roots:
+              if root.exists():
+                  reports.extend(p for p in root.rglob('*.ips') if 'habitSqaures' in p.name)
+          for report in sorted(reports)[-8:]:
+              print('CRASH REPORT:', report)
+              print(report.read_text(errors='replace')[:100000])
+          PY

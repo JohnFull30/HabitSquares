@@ -6,6 +6,7 @@ import EventKit
 @MainActor
 final class Habit_TrackerTests: XCTestCase {
     func testTitleEditPreservesComplexSchedule() {
+        print("SCHEDULE complex: create fixtures")
         let store = EKEventStore()
         let reminder = EKReminder(eventStore: store)
         reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
@@ -17,27 +18,38 @@ final class Habit_TrackerTests: XCTestCase {
         let originalDueComponents = reminder.dueDateComponents
         reminder.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .monthly, interval: 3,
             end: EKRecurrenceEnd(occurrenceCount: 8))]
+        print("SCHEDULE: initialize form")
         let form = ReminderFormModel(reminder: reminder)
+        print("SCHEDULE: form initialized")
         XCTAssertNil(form.selectedCalendarID, "An unsaved calendar has no persistent list identity")
         form.title = "Renamed"
+        print("SCHEDULE: apply schedule")
         form.applySchedule(to: reminder)
+        print("SCHEDULE: schedule applied")
         XCTAssertEqual(reminder.dueDateComponents, originalDueComponents)
         XCTAssertEqual(reminder.recurrenceRules?.first?.interval, 3)
         XCTAssertEqual(reminder.recurrenceRules?.first?.recurrenceEnd?.occurrenceCount, 8)
+        print("SCHEDULE complex: assertions complete")
     }
 
     func testNonRepeatingReminderStaysNonRepeating() {
+        print("SCHEDULE none: create fixtures")
         let store = EKEventStore()
         let reminder = EKReminder(eventStore: store)
         reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
         reminder.title = "One time"
+        print("SCHEDULE: initialize form")
         let form = ReminderFormModel(reminder: reminder)
+        print("SCHEDULE: form initialized")
         XCTAssertNil(form.selectedCalendarID, "An unsaved calendar has no persistent list identity")
         XCTAssertEqual(form.repeatConfiguration.kind, .none)
         form.title = "Renamed"
+        print("SCHEDULE: apply schedule")
         form.applySchedule(to: reminder)
+        print("SCHEDULE: schedule applied")
         XCTAssertTrue(reminder.recurrenceRules?.isEmpty ?? true)
         XCTAssertNil(reminder.dueDateComponents)
+        print("SCHEDULE none: assertions complete")
     }
 
     func testPublishedWidgetCacheReplacesEqualCountMembership() throws {
