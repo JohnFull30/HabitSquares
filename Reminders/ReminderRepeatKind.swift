@@ -311,9 +311,7 @@ final class ReminderFormModel: ObservableObject {
         self.init(
             title: reminder.title,
             notes: reminder.notes ?? "",
-            // Draft calendars have no persistent identity yet. Some EventKit runtimes
-            // cannot safely bridge calendarIdentifier until the calendar is saved.
-            selectedCalendarID: reminder.calendar.flatMap { $0.isNew ? nil : $0.calendarIdentifier },
+            selectedCalendarID: reminder.calendar.calendarIdentifier,
             isRequiredForGreenSquare: isRequiredForGreenSquare,
             hasDueDate: hasDueDate,
             dueDate: dueDate,
